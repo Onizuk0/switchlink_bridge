@@ -1,0 +1,97 @@
+name: Desktop builds
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          cache: true
+      - uses: actions/checkout@v4
+        with:
+          repository: Mbed-TLS/mbedtls
+          ref: mbedtls-3.6.6
+          submodules: recursive
+          path: build-deps/mbedtls
+      - name: Build static Mbed TLS
+        shell: bash
+        run: |
+          cmake -S build-deps/mbedtls -B build-tls -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF -DMBEDTLS_FATAL_WARNINGS=OFF \
+            -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+          cmake --build build-tls --config Release --parallel 4
+          cmake --install build-tls --config Release --prefix "$GITHUB_WORKSPACE/build-deps/install"
+      - name: Build Bridge
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTEST_LOCAL_UDP=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build-deps/install"
+          cmake --build build --config Release --parallel 4
+          ctest --test-dir build -C Release --output-on-failure
+          cmake --install build --config Release --prefix dist
+      - name: Windows portable bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          windeployqt --release --no-translations --compiler-runtime dist/bin/switchlink-bridge.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item build-deps/mbedtls/LICENSE dist/bin/mbedtls-LICENSE
+          $proc = Start-Process -FilePath dist/bin/switchlink-bridge.exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { exit 1 }
+          $version = (Get-Content build/bridge-version.txt -Raw).Trim()
+          Compress-Archive -Path dist/bin/* -DestinationPath "dist/SwitchLink-Bridge-$version-Windows-x64.zip"
+      - name: macOS application
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist/switchlink-bridge.app/Contents/Resources
+          cp build-deps/mbedtls/LICENSE dist/switchlink-bridge.app/Contents/Resources/mbedtls-LICENSE
+          macdeployqt dist/switchlink-bridge.app -dmg -always-overwrite
+          mv dist/switchlink-bridge.dmg "dist/SwitchLink-Bridge-$(cat build/bridge-version.txt)-macOS.dmg"
+          dist/switchlink-bridge.app/Contents/MacOS/switchlink-bridge --self-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwitchLink-Bridge-${{ runner.os }}
+          path: |
+            dist/*.zip
+            dist/*.dmg
+          if-no-files-found: error
+  linux:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y git ca-certificates curl cmake ninja-build g++ pkg-config libxcb1-dev qt6-base-dev qt6-wayland \
+            libmbedtls-dev libarchive-tools desktop-file-utils squashfs-tools zstd python3
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: |
+          curl -fL https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -o /tmp/runtime
+          APPIMAGE_RUNTIME=/tmp/runtime packaging/linux.sh -DTEST_LOCAL_UDP=ON
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwitchLink-Bridge-Linux
+          path: dist/*
+  verify-rpm:
+    needs: linux
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SwitchLink-Bridge-Linux
+      - run: |
+          rpm -K ./*.rpm
+          dnf install -y ./*.rpm
+          QT_QPA_PLATFORM=offscreen switchlink-bridge --self-test

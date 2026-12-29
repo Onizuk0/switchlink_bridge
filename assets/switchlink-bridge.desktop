@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=SwitchLink Bridge
+Type=Application
+Comment=Connect SwitchLink to Steam Remote Play over the Internet
+Comment[ru]=Подключение SwitchLink к Steam Remote Play через интернет
+Exec=switchlink-bridge
+Icon=switchlink-bridge
+Terminal=false
+Categories=Game;

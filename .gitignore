@@ -1,0 +1,8 @@
+/build*/
+/dist/
+*.user
+__pycache__/
+pair.bin
+*.log
+*.nro
+.DS_Store
